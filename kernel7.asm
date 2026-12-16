@@ -1,13 +1,13 @@
 ; Mini calculator, Raspberry Pi 3 bare metal, 8 bits/pixel.
 ; shortcut: each operand is one digit 0-9, subtraction stops at 0,
-; upgrade when a second digit or a negative result is required.
+; NOT flips the low 4 bits, upgrade when a second digit or a negative result is required.
 ;
 ; On-screen keypad. Both controls connect the GPIO pin to GND. Header pins:
 ;   pin 19 GPIO10  toggle: each flip moves to the next key
 ;   pin 21 GPIO9   button: press the highlighted key
 ;   pin 20 GND
-; The screen is the keypad only: black background, gray digit keys,
-; orange operation keys on the right, a wide 0.
+; The screen shows the result above the keypad. Gray digit keys, orange
+; operation keys. Logic row: & | ^ ~.
 
 format binary as 'img'
 
@@ -104,7 +104,7 @@ run:
   beq noTog
   ldr r0,[Sel]
   add r0,#1
-  cmp r0,#16
+  cmp r0,#20
   bne togOk
   mov r0,#0
 togOk:
@@ -123,9 +123,128 @@ noTog:
   add r1,r0
   ldrb r0,[r1]
   bl press
-  mov r8,#1
+  mov r8,#2
 noPress:
 
+  mov r2,Line and $FF
+  orr r2,Line and $FF00
+  orr r2,Line and $FF0000
+  orr r2,Line and $FF000000
+  add r0,r9,#$30
+  strb r0,[r2]
+  cmp r12,#0
+  bne opSub
+  mov r0,#$2B
+  b opChar
+opSub:
+  cmp r12,#1
+  bne opMul
+  mov r0,#$2D
+  b opChar
+opMul:
+  cmp r12,#2
+  bne opDiv
+  mov r0,#$2A
+  b opChar
+opDiv:
+  cmp r12,#3
+  bne opAnd
+  mov r0,#$2F
+  b opChar
+opAnd:
+  cmp r12,#4
+  bne opOr
+  mov r0,#$26
+  b opChar
+opOr:
+  cmp r12,#5
+  bne opXor
+  mov r0,#$7C
+  b opChar
+opXor:
+  cmp r12,#6
+  bne opNot
+  mov r0,#$5E
+  b opChar
+opNot:
+  mov r0,#$7E
+opChar:
+  strb r0,[r2,#1]
+  cmp r12,#7
+  bne opB
+  mov r0,#$20
+  b opBset
+opB:
+  add r0,r11,#$30
+opBset:
+  strb r0,[r2,#2]
+  mov r0,#$3D
+  strb r0,[r2,#3]
+  cmp r12,#0
+  bne cSub
+  add r0,r9,r11
+  b cDec
+cSub:
+  cmp r12,#1
+  bne cMul
+  mov r0,#0
+  cmp r9,r11
+  bcc cDec
+  sub r0,r9,r11
+  b cDec
+cMul:
+  cmp r12,#2
+  bne cDiv
+  mul r0,r9,r11
+  b cDec
+cDiv:
+  cmp r12,#3
+  bne cAnd
+  cmp r11,#0
+  bne cDivOk
+  mov r0,#$45
+  strb r0,[r2,#4]
+  strb r0,[r2,#5]
+  b shown
+cDivOk:
+  mov r0,#0
+  mov r1,r9
+cDivLoop:
+  cmp r1,r11
+  bcc cDec
+  sub r1,r1,r11
+  add r0,#1
+  b cDivLoop
+cAnd:
+  cmp r12,#4
+  bne cOr
+  and r0,r9,r11
+  b cDec
+cOr:
+  cmp r12,#5
+  bne cXor
+  orr r0,r9,r11
+  b cDec
+cXor:
+  cmp r12,#6
+  bne cNot
+  eor r0,r9,r11
+  b cDec
+cNot:
+  eor r0,r9,#15
+cDec:
+  mov r1,#0
+cTens:
+  cmp r0,#10
+  bcc cOnes
+  sub r0,#10
+  add r1,#1
+  b cTens
+cOnes:
+  add r1,#$30
+  add r0,#$30
+  strb r1,[r2,#4]
+  strb r0,[r2,#5]
 shown:
   ; Repainting every pass blanks each key first, so the picture strobes.
   ldr r0,[Once]
@@ -141,6 +260,10 @@ notFirst:
   cmp r8,#0
   beq run
   push {r8}
+  cmp r8,#1
+  beq selOnly
+  bl draw_line
+selOnly:
   ldr r4,[Was]
   ldr r0,[Sel]
   cmp r4,r0
@@ -237,8 +360,28 @@ pressMul:
   b pressPhase
 pressDiv:
   cmp r0,#$2F
-  bne pressC
+  bne pressAnd
   mov r12,#3
+  b pressPhase
+pressAnd:
+  cmp r0,#$26
+  bne pressOr
+  mov r12,#4
+  b pressPhase
+pressOr:
+  cmp r0,#$7C
+  bne pressXor
+  mov r12,#5
+  b pressPhase
+pressXor:
+  cmp r0,#$5E
+  bne pressNot
+  mov r12,#6
+  b pressPhase
+pressNot:
+  cmp r0,#$7E
+  bne pressC
+  mov r12,#7
 pressPhase:
   mov r1,#1
   str r1,[Ph]
@@ -303,6 +446,91 @@ putch:
   pop {r0-r6,lr}
   bx lr
 
+; Result line, 32px, above the keys. Line is A, op, B, '=', tens, ones.
+draw_line:
+  push {r4,r6,lr}
+  mov r0,#256
+  add r0,#24
+  mov r1,#16
+  mov r2,#192
+  mov r3,#32
+  mov r8,#0
+  bl fill
+  mov r6,Line and $FF
+  orr r6,Line and $FF00
+  orr r6,Line and $FF0000
+  orr r6,Line and $FF000000
+  mov r4,#0
+expr:
+  ldrb r5,[r6]
+  add r6,#1
+  mov r0,r4
+  lsl r0,#5
+  add r0,#256
+  add r0,#24
+  mov r1,#16
+  bl puthuge
+  add r4,#1
+  cmp r4,#6
+  bne expr
+  pop {r4,r6,lr}
+  bx lr
+
+; r0 x, r1 y, r5 ASCII. Draws a 32x32 character.
+puthuge:
+  push {r0-r6,lr}
+  mov r4,SCREEN_X
+  mul r4,r1,r4
+  add r4,r0
+  add r4,r7
+  mov r0,r4
+  mov r1,Font and $FF
+  orr r1,Font and $FF00
+  orr r1,Font and $FF0000
+  orr r1,Font and $FF000000
+  bl drawhuge
+  pop {r0-r6,lr}
+  bx lr
+
+; r0 screen address, r1 font base, r5 ASCII. One font pixel becomes 4x4.
+drawhuge:
+  mov r4,r5
+  lsl r4,#6
+  add r5,r1,r4
+  mov r4,#8
+hrow:
+  mov r6,#8
+hcol:
+  ldrb r3,[r5]
+  add r5,#1
+  cmp r3,#0
+  beq hskip
+  mov r2,#4
+hblock:
+  strb r3,[r0]
+  strb r3,[r0,#1]
+  strb r3,[r0,#2]
+  strb r3,[r0,#3]
+  add r0,SCREEN_X
+  subs r2,#1
+  bne hblock
+  sub r0,SCREEN_X
+  sub r0,SCREEN_X
+  sub r0,SCREEN_X
+  sub r0,SCREEN_X
+hskip:
+  add r0,#4
+  subs r6,#1
+  bne hcol
+  add r0,SCREEN_X
+  add r0,SCREEN_X
+  add r0,SCREEN_X
+  add r0,SCREEN_X
+  sub r0,#32
+  subs r4,#1
+  bne hrow
+  bx lr
+
 ; r4 key index. r8 = 0 black edge, 1 white edge, 2 edge left as it is.
 draw_key:
   push {r4-r6,lr}
@@ -321,15 +549,11 @@ draw_key:
   add r0,#168
   mov r2,r0
   mov r0,r1
-  mov r3,#80
+  mov r3,#72
   mul r1,r3,r0
-  add r1,#88
+  add r1,#64
   mov r0,r2
   mov r2,#64
-  cmp r4,#14
-  bne dkW
-  mov r2,#144
-dkW:
   mov r3,#64
   cmp r6,#2
   beq dkFace
@@ -346,7 +570,10 @@ dkW:
 dkFace:
   mov r8,#2
   cmp r5,#3
-  bne dkGray
+  beq dkOrange
+  cmp r4,#16
+  bcc dkGray
+dkOrange:
   mov r8,#3
 dkGray:
   bl fill
@@ -364,6 +591,7 @@ dkGray:
 
 paint_all:
   push {r4,lr}
+  bl draw_line
   mov r4,#0
 paLoop:
   mov r8,#2
@@ -374,7 +602,7 @@ paLoop:
 paFace:
   bl draw_key
   add r4,#1
-  cmp r4,#16
+  cmp r4,#20
   bne paLoop
   ldr r0,[Sel]
   str r0,[Was]
@@ -391,21 +619,24 @@ Was:
 Prev:
   dw 0
 Sel:
-  dw 2
+  dw 0
 Ph:
   dw 0
+Line:
+  db 0,0,0,0,0,0
+  db 0,0
 Keys:
-  db $43,$2F
-  db $37,$38,$39,$2A
+  db $37,$38,$39,$2B
   db $34,$35,$36,$2D
-  db $31,$32,$33,$2B
-  db $30,$3D
+  db $31,$32,$33,$2A
+  db $30,$43,$3D,$2F
+  db $26,$7C,$5E,$7E
 Pos:
-  db $00,$03
+  db $00,$01,$02,$03
   db $10,$11,$12,$13
   db $20,$21,$22,$23
   db $30,$31,$32,$33
-  db $40,$43
+  db $40,$41,$42,$43
 
 align 4
 Font:
