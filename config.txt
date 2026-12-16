@@ -1,0 +1,4 @@
+arm_64bit=0
+kernel=kernel7.img
+device_tree=
+disable_overscan=1
